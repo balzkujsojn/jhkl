@@ -1,0 +1,1171 @@
+repeat task.wait() until game:IsLoaded()
+local Players = game:GetService("Players")
+repeat task.wait() until Players.LocalPlayer
+local player = Players.LocalPlayer
+
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+
+-- Colors - YinYang theme (black & white)
+local COLORS = {
+    Background = Color3.fromRGB(25, 25, 25),
+    Card = Color3.fromRGB(35, 35, 35),
+    Text = Color3.fromRGB(240, 240, 240),
+    TextSecondary = Color3.fromRGB(180, 180, 180),
+    Success = Color3.fromRGB(255, 255, 255),
+    Danger = Color3.fromRGB(255, 255, 255),
+    Border = Color3.fromRGB(60, 60, 60),
+    White = Color3.fromRGB(255, 255, 255),
+    Black = Color3.fromRGB(30, 30, 30)
+}
+
+-- Configuration
+local CONFIG = {
+    MaxDistance = 4000, -- Default distance limit (0 = disabled)
+    AutoUpdateInterval = 1, -- Seconds between updates
+    SearchFolders = true -- Whether to search inside folders
+}
+
+-- Utility functions
+local function createRoundedCorners(parent, cornerRadius)
+    local uicorner = Instance.new("UICorner")
+    uicorner.CornerRadius = UDim.new(0, cornerRadius)
+    uicorner.Parent = parent
+    return uicorner
+end
+
+local function createStroke(parent, thickness, color)
+    local stroke = Instance.new("UIStroke")
+    stroke.Thickness = thickness
+    stroke.Color = color
+    stroke.Transparency = 0.8
+    stroke.Parent = parent
+    return stroke
+end
+
+-- Get position of a tool (search for ANY child with CFrame)
+local function getToolPosition(tool)
+    if not tool then return nil end
+    
+    -- First priority: Handle part
+    local handle = tool:FindFirstChild("Handle")
+    if handle then
+        return handle.Position, handle
+    end
+    
+    -- Second priority: Any BasePart (Part, MeshPart, WedgePart, etc.)
+    for _, child in ipairs(tool:GetChildren()) do
+        if child:IsA("BasePart") then
+            return child.Position, child
+        end
+    end
+    
+    -- Third priority: Any Model with PrimaryPart
+    for _, child in ipairs(tool:GetChildren()) do
+        if child:IsA("Model") and child.PrimaryPart then
+            return child.PrimaryPart.Position, child.PrimaryPart
+        end
+    end
+    
+    -- Fourth priority: Any object with CFrame property (Camera, etc.)
+    for _, child in ipairs(tool:GetChildren()) do
+        if pcall(function() return child.CFrame ~= nil end) then
+            local success, result = pcall(function() return child.Position end)
+            if success and result then
+                return result, child
+            end
+        end
+    end
+    
+    -- Fifth priority: Tool itself if it has a CFrame
+    if pcall(function() return tool.CFrame ~= nil end) then
+        local success, result = pcall(function() return tool.Position end)
+        if success and result then
+            return result, tool
+        end
+    end
+    
+    return nil, nil
+end
+
+-- Recursive function to find all tools in workspace and its folders
+local function findToolsInObject(parentObject)
+    local tools = {}
+    
+    for _, child in ipairs(parentObject:GetChildren()) do
+        if child:IsA("Tool") then
+            -- Get tool position for distance calculation
+            local toolPosition, positionSource = getToolPosition(child)
+            
+            -- Check distance if player position is available, distance limit is enabled, and we have a position
+            local shouldAdd = true
+            
+            if player.Character and toolPosition then
+                local humanoidRootPart = player.Character:FindFirstChild("HumanoidRootPart")
+                if humanoidRootPart and CONFIG.MaxDistance > 0 then
+                    -- Calculate distance from tool to player
+                    local playerPosition = humanoidRootPart.Position
+                    local distance = (toolPosition - playerPosition).Magnitude
+                    if distance > CONFIG.MaxDistance then
+                        shouldAdd = false
+                    end
+                end
+            end
+            
+            if shouldAdd then
+                local toolName = child.Name
+                if not tools[toolName] then
+                    local hasHandle = child:FindFirstChild("Handle") ~= nil
+                    tools[toolName] = {
+                        name = toolName,
+                        instances = {},
+                        count = 0,
+                        hasHandle = hasHandle,
+                        hasPositionSource = positionSource ~= nil
+                    }
+                end
+                table.insert(tools[toolName].instances, child)
+                tools[toolName].count = tools[toolName].count + 1
+                -- Update hasHandle and hasPositionSource status
+                if child:FindFirstChild("Handle") then
+                    tools[toolName].hasHandle = true
+                end
+                if positionSource then
+                    tools[toolName].hasPositionSource = true
+                end
+            end
+        elseif CONFIG.SearchFolders and child:IsA("Folder") then
+            -- Recursively search in folders
+            local folderTools = findToolsInObject(child)
+            
+            -- Merge folder tools with main tools
+            for toolName, toolData in pairs(folderTools) do
+                if not tools[toolName] then
+                    tools[toolName] = {
+                        name = toolName,
+                        instances = {},
+                        count = 0,
+                        hasHandle = toolData.hasHandle,
+                        hasPositionSource = toolData.hasPositionSource
+                    }
+                end
+                for _, instance in ipairs(toolData.instances) do
+                    table.insert(tools[toolName].instances, instance)
+                end
+                tools[toolName].count = tools[toolName].count + toolData.count
+                -- Update hasHandle and hasPositionSource status
+                if toolData.hasHandle then
+                    tools[toolName].hasHandle = true
+                end
+                if toolData.hasPositionSource then
+                    tools[toolName].hasPositionSource = true
+                end
+            end
+        end
+    end
+    
+    return tools
+end
+
+local function findTools()
+    return findToolsInObject(workspace)
+end
+
+local function getLatestToolInstance(toolName)
+    local latestInstance = nil
+    local latestTime = 0
+    
+    -- Get player position if character exists
+    local playerPosition = nil
+    if player.Character then
+        local humanoidRootPart = player.Character:FindFirstChild("HumanoidRootPart")
+        if humanoidRootPart then
+            playerPosition = humanoidRootPart.Position
+        end
+    end
+    
+    -- Recursive function to search for tool in object and its folders
+    local function searchInObject(parentObject)
+        for _, child in ipairs(parentObject:GetChildren()) do
+            if child:IsA("Tool") and child.Name == toolName then
+                -- Get tool position for distance calculation
+                local toolPosition, _ = getToolPosition(child)
+                
+                -- Check distance if player position is available, distance limit is enabled, and we have a position
+                local shouldConsider = true
+                
+                if playerPosition and CONFIG.MaxDistance > 0 and toolPosition then
+                    -- Calculate distance from tool to player
+                    local distance = (toolPosition - playerPosition).Magnitude
+                    if distance > CONFIG.MaxDistance then
+                        shouldConsider = false
+                    end
+                end
+                
+                if shouldConsider then
+                    -- Try to get creation time or use current tick as fallback
+                    local createTime = tick()
+                    if child:GetAttribute("CreationTime") then
+                        createTime = child:GetAttribute("CreationTime")
+                    end
+                    
+                    if createTime > latestTime then
+                        latestTime = createTime
+                        latestInstance = child
+                    end
+                end
+            elseif CONFIG.SearchFolders and child:IsA("Folder") then
+                -- Recursively search in folders
+                searchInObject(child)
+            end
+        end
+    end
+    
+    -- Start search from workspace
+    searchInObject(workspace)
+    
+    return latestInstance
+end
+
+local function teleportToTool(toolName)
+    if not player.Character then return end
+    
+    local humanoidRootPart = player.Character:FindFirstChild("HumanoidRootPart")
+    if not humanoidRootPart then return end
+    
+    local toolInstance = getLatestToolInstance(toolName)
+    if not toolInstance then return end
+    
+    -- Get position from tool (with our advanced search)
+    local targetPosition, positionSource = getToolPosition(toolInstance)
+    
+    if not targetPosition then 
+        -- If we can't get a position at all, show warning and don't teleport
+        warn("[Item Teleporter] Could not find position source for tool: " .. toolName)
+        return
+    end
+    
+    -- Smooth teleport with tween (teleport above the found position)
+    local targetCFrame = CFrame.new(targetPosition + Vector3.new(0, 5, 0))
+    
+    local tweenInfo = TweenInfo.new(
+        0.5,
+        Enum.EasingStyle.Quad,
+        Enum.EasingDirection.Out
+    )
+    
+    TweenService:Create(humanoidRootPart, tweenInfo, {
+        CFrame = targetCFrame
+    }):Play()
+    
+    -- Debug info
+    print("[Item Teleporter] Teleporting to tool: " .. toolName)
+    print("[Item Teleporter] Position source type: " .. (positionSource and positionSource.ClassName or "Unknown"))
+    print("[Item Teleporter] Target position: " .. tostring(targetPosition))
+end
+
+local function createGUI()
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "ItemTeleporter9000"
+    gui.ResetOnSpawn = false
+    gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    
+    if gethui then
+        gui.Parent = gethui()
+    elseif syn and syn.protect_gui then
+        syn.protect_gui(gui)
+        gui.Parent = game.CoreGui
+    else
+        gui.Parent = game.CoreGui
+    end
+    
+    -- Main Container
+    local mainContainer = Instance.new("Frame")
+    mainContainer.Name = "MainContainer"
+    mainContainer.Size = UDim2.new(0, 380, 0, 490) -- Adjusted height
+    mainContainer.Position = UDim2.new(0, 340, 0, 150)
+    mainContainer.BackgroundColor3 = COLORS.Background
+    mainContainer.BorderSizePixel = 0
+    mainContainer.Active = true
+    mainContainer.Draggable = true
+    mainContainer.ClipsDescendants = true
+    mainContainer.Parent = gui
+    
+    createRoundedCorners(mainContainer, 8)
+    createStroke(mainContainer, 1, COLORS.Border)
+    
+    -- Title Bar
+    local titleBar = Instance.new("Frame")
+    titleBar.Name = "TitleBar"
+    titleBar.Size = UDim2.new(1, 0, 0, 32)
+    titleBar.BackgroundColor3 = COLORS.Card
+    titleBar.BorderSizePixel = 0
+    titleBar.Parent = mainContainer
+    
+    local titleBarCorners = Instance.new("UICorner")
+    titleBarCorners.CornerRadius = UDim.new(8, 8)
+    titleBarCorners.Parent = titleBar
+    
+    -- Icon Container
+    local iconContainer = Instance.new("Frame")
+    iconContainer.Name = "IconContainer"
+    iconContainer.Size = UDim2.new(0, 24, 0, 24)
+    iconContainer.Position = UDim2.new(0, 8, 0.5, -12)
+    iconContainer.BackgroundTransparency = 1
+    iconContainer.Parent = titleBar
+    
+    local yinyangIcon = Instance.new("ImageLabel")
+    yinyangIcon.Name = "YinYangIcon"
+    yinyangIcon.Size = UDim2.new(0.7, 0, 0.7, 0)
+    yinyangIcon.Position = UDim2.new(0.15, 0, 0.15, 0)
+    yinyangIcon.AnchorPoint = Vector2.new(0, 0)
+    yinyangIcon.BackgroundTransparency = 1
+    yinyangIcon.Image = "rbxassetid://7019430519"
+    yinyangIcon.ScaleType = Enum.ScaleType.Fit
+    yinyangIcon.Parent = iconContainer
+    
+    -- Start rotation animation for the icon
+    task.spawn(function()
+        while yinyangIcon and yinyangIcon.Parent do
+            TweenService:Create(yinyangIcon, TweenInfo.new(4, Enum.EasingStyle.Linear, Enum.EasingDirection.InOut), {
+                Rotation = 360
+            }):Play()
+            task.wait(4)
+            yinyangIcon.Rotation = 0
+        end
+    end)
+    
+    -- Title Text
+    local titleText = Instance.new("TextLabel")
+    titleText.Name = "TitleText"
+    titleText.Size = UDim2.new(1, -70, 1, 0)
+    titleText.Position = UDim2.new(0, 38, 0, 0)
+    titleText.BackgroundTransparency = 1
+    titleText.Text = "Item Teleporter 9000"
+    titleText.TextColor3 = COLORS.Text
+    titleText.Font = Enum.Font.GothamMedium
+    titleText.TextSize = 14
+    titleText.TextXAlignment = Enum.TextXAlignment.Left
+    titleText.Parent = titleBar
+    
+    -- Settings Button (gear icon)
+    local settingsButton = Instance.new("TextButton")
+    settingsButton.Name = "SettingsButton"
+    settingsButton.Size = UDim2.new(0, 24, 0, 24)
+    settingsButton.Position = UDim2.new(1, -60, 0.5, -12)
+    settingsButton.BackgroundColor3 = COLORS.Card
+    settingsButton.BorderSizePixel = 0
+    settingsButton.Text = "⚙"
+    settingsButton.TextColor3 = COLORS.TextSecondary
+    settingsButton.Font = Enum.Font.GothamBold
+    settingsButton.TextSize = 16
+    settingsButton.AutoButtonColor = false
+    settingsButton.Parent = titleBar
+    
+    local settingsCorners = Instance.new("UICorner")
+    settingsCorners.CornerRadius = UDim.new(0, 6)
+    settingsCorners.Parent = settingsButton
+    
+    createStroke(settingsButton, 1, COLORS.Border)
+    
+    -- Minimize Button (minus symbol)
+    local minimizeButton = Instance.new("TextButton")
+    minimizeButton.Name = "MinimizeButton"
+    minimizeButton.Size = UDim2.new(0, 24, 0, 24)
+    minimizeButton.Position = UDim2.new(1, -28, 0.5, -12)
+    minimizeButton.BackgroundColor3 = COLORS.Card
+    minimizeButton.BorderSizePixel = 0
+    minimizeButton.Text = "─"
+    minimizeButton.TextColor3 = COLORS.TextSecondary
+    minimizeButton.Font = Enum.Font.GothamBold
+    minimizeButton.TextSize = 16
+    minimizeButton.AutoButtonColor = false
+    minimizeButton.Parent = titleBar
+    
+    local minimizeCorners = Instance.new("UICorner")
+    minimizeCorners.CornerRadius = UDim.new(0, 6)
+    minimizeCorners.Parent = minimizeButton
+    
+    createStroke(minimizeButton, 1, COLORS.Border)
+    
+    -- Content Area (Main View)
+    local contentArea = Instance.new("Frame")
+    contentArea.Name = "ContentArea"
+    contentArea.Size = UDim2.new(1, -16, 1, -48)
+    contentArea.Position = UDim2.new(0, 8, 0, 40)
+    contentArea.BackgroundTransparency = 1
+    contentArea.Visible = true
+    contentArea.Parent = mainContainer
+    
+    -- Header
+    local headerFrame = Instance.new("Frame")
+    headerFrame.Name = "HeaderFrame"
+    headerFrame.Size = UDim2.new(1, 0, 0, 30)
+    headerFrame.BackgroundColor3 = COLORS.Card
+    headerFrame.BorderSizePixel = 0
+    headerFrame.Parent = contentArea
+    
+    createRoundedCorners(headerFrame, 6)
+    createStroke(headerFrame, 1, COLORS.Border)
+    
+    local toolNameHeader = Instance.new("TextLabel")
+    toolNameHeader.Name = "ToolNameHeader"
+    toolNameHeader.Size = UDim2.new(0, 160, 1, 0)
+    toolNameHeader.Position = UDim2.new(0, 10, 0, 0)
+    toolNameHeader.BackgroundTransparency = 1
+    toolNameHeader.Text = "ITEM NAME"
+    toolNameHeader.TextColor3 = COLORS.TextSecondary
+    toolNameHeader.Font = Enum.Font.GothamBold
+    toolNameHeader.TextSize = 11
+    toolNameHeader.TextXAlignment = Enum.TextXAlignment.Left
+    toolNameHeader.Parent = headerFrame
+    
+    local countHeader = Instance.new("TextLabel")
+    countHeader.Name = "CountHeader"
+    countHeader.Size = UDim2.new(0, 70, 1, 0)
+    countHeader.Position = UDim2.new(0, 180, 0, 0)
+    countHeader.BackgroundTransparency = 1
+    countHeader.Text = "COUNT"
+    countHeader.TextColor3 = COLORS.TextSecondary
+    countHeader.Font = Enum.Font.GothamBold
+    countHeader.TextSize = 11
+    countHeader.TextXAlignment = Enum.TextXAlignment.Center
+    countHeader.Parent = headerFrame
+    
+    local actionHeader = Instance.new("TextLabel")
+    actionHeader.Name = "ActionHeader"
+    actionHeader.Size = UDim2.new(0, 80, 1, 0)
+    actionHeader.Position = UDim2.new(1, -90, 0, 0)
+    actionHeader.BackgroundTransparency = 1
+    actionHeader.Text = "ACTION"
+    actionHeader.TextColor3 = COLORS.TextSecondary
+    actionHeader.Font = Enum.Font.GothamBold
+    actionHeader.TextSize = 11
+    actionHeader.TextXAlignment = Enum.TextXAlignment.Center
+    actionHeader.Parent = headerFrame
+    
+    -- Distance Status Text
+    local distanceStatus = Instance.new("TextLabel")
+    distanceStatus.Name = "DistanceStatus"
+    distanceStatus.Size = UDim2.new(1, 0, 0, 20)
+    distanceStatus.Position = UDim2.new(0, 0, 1, -85)
+    distanceStatus.BackgroundTransparency = 1
+    distanceStatus.Text = "Distance Limit: 4000 studs"
+    distanceStatus.TextColor3 = COLORS.TextSecondary
+    distanceStatus.Font = Enum.Font.Gotham
+    distanceStatus.TextSize = 10
+    distanceStatus.TextXAlignment = Enum.TextXAlignment.Center
+    distanceStatus.Parent = contentArea
+    
+    -- Search Status Text
+    local searchStatus = Instance.new("TextLabel")
+    searchStatus.Name = "SearchStatus"
+    searchStatus.Size = UDim2.new(1, 0, 0, 20)
+    searchStatus.Position = UDim2.new(0, 0, 1, -65)
+    searchStatus.BackgroundTransparency = 1
+    searchStatus.Text = "Searching in folders: ON"
+    searchStatus.TextColor3 = Color3.fromRGB(150, 255, 150) -- Green for ON
+    searchStatus.Font = Enum.Font.Gotham
+    searchStatus.TextSize = 10
+    searchStatus.TextXAlignment = Enum.TextXAlignment.Center
+    searchStatus.Parent = contentArea
+    
+    -- Position Source Info Text
+    local positionInfo = Instance.new("TextLabel")
+    positionInfo.Name = "PositionInfo"
+    positionInfo.Size = UDim2.new(1, 0, 0, 20)
+    positionInfo.Position = UDim2.new(0, 0, 1, -45)
+    positionInfo.BackgroundTransparency = 1
+    positionInfo.Text = "All tools with position sources can teleport"
+    positionInfo.TextColor3 = Color3.fromRGB(150, 255, 150) -- Green for good
+    positionInfo.Font = Enum.Font.Gotham
+    positionInfo.TextSize = 10
+    positionInfo.TextXAlignment = Enum.TextXAlignment.Center
+    positionInfo.Parent = contentArea
+    
+    -- Scroll Container
+    local scrollContainer = Instance.new("Frame")
+    scrollContainer.Name = "ScrollContainer"
+    scrollContainer.Size = UDim2.new(1, 0, 1, -110) -- Adjusted for info texts
+    scrollContainer.Position = UDim2.new(0, 0, 0, 36)
+    scrollContainer.BackgroundTransparency = 1
+    scrollContainer.ClipsDescendants = true
+    scrollContainer.Parent = contentArea
+    
+    -- Scrolling Frame
+    local scrollingFrame = Instance.new("ScrollingFrame")
+    scrollingFrame.Name = "ToolList"
+    scrollingFrame.Size = UDim2.new(1, 0, 1, 0)
+    scrollingFrame.Position = UDim2.new(0, 0, 0, 0)
+    scrollingFrame.BackgroundTransparency = 1
+    scrollingFrame.BorderSizePixel = 0
+    scrollingFrame.ScrollBarThickness = 4
+    scrollingFrame.ScrollBarImageColor3 = COLORS.Border
+    scrollingFrame.AutomaticCanvasSize = Enum.AutomaticSize.Y
+    scrollingFrame.CanvasSize = UDim2.new(0, 0, 0, 0)
+    scrollingFrame.Parent = scrollContainer
+    
+    -- UIListLayout for scrolling frame
+    local listLayout = Instance.new("UIListLayout")
+    listLayout.Name = "ListLayout"
+    listLayout.Padding = UDim.new(0, 4)
+    listLayout.SortOrder = Enum.SortOrder.Name
+    listLayout.Parent = scrollingFrame
+    
+    -- Status Text (when no tools are found)
+    local noToolsText = Instance.new("TextLabel")
+    noToolsText.Name = "NoToolsText"
+    noToolsText.Size = UDim2.new(1, 0, 0, 100)
+    noToolsText.Position = UDim2.new(0, 0, 0.5, -50)
+    noToolsText.BackgroundTransparency = 1
+    noToolsText.Text = "No tools found"
+    noToolsText.TextColor3 = COLORS.TextSecondary
+    noToolsText.Font = Enum.Font.Gotham
+    noToolsText.TextSize = 13
+    noToolsText.TextWrapped = true
+    noToolsText.Visible = false
+    noToolsText.Parent = scrollContainer
+    
+    -- Settings Area (Hidden by default)
+    local settingsArea = Instance.new("Frame")
+    settingsArea.Name = "SettingsArea"
+    settingsArea.Size = UDim2.new(1, -16, 1, -48)
+    settingsArea.Position = UDim2.new(0, 8, 0, 40)
+    settingsArea.BackgroundTransparency = 1
+    settingsArea.Visible = false
+    settingsArea.Parent = mainContainer
+    
+    -- Settings Title
+    local settingsTitle = Instance.new("TextLabel")
+    settingsTitle.Name = "SettingsTitle"
+    settingsTitle.Size = UDim2.new(1, 0, 0, 30)
+    settingsTitle.Position = UDim2.new(0, 0, 0, 10)
+    settingsTitle.BackgroundTransparency = 1
+    settingsTitle.Text = "SETTINGS"
+    settingsTitle.TextColor3 = COLORS.Text
+    settingsTitle.Font = Enum.Font.GothamBold
+    settingsTitle.TextSize = 16
+    settingsTitle.TextXAlignment = Enum.TextXAlignment.Center
+    settingsTitle.Parent = settingsArea
+    
+    -- Distance Limit Setting
+    local distanceSettingFrame = Instance.new("Frame")
+    distanceSettingFrame.Name = "DistanceSettingFrame"
+    distanceSettingFrame.Size = UDim2.new(1, 0, 0, 70)
+    distanceSettingFrame.Position = UDim2.new(0, 0, 0, 50)
+    distanceSettingFrame.BackgroundColor3 = COLORS.Card
+    distanceSettingFrame.BorderSizePixel = 0
+    distanceSettingFrame.Parent = settingsArea
+    
+    createRoundedCorners(distanceSettingFrame, 6)
+    createStroke(distanceSettingFrame, 1, COLORS.Border)
+    
+    local distanceLabel = Instance.new("TextLabel")
+    distanceLabel.Name = "DistanceLabel"
+    distanceLabel.Size = UDim2.new(1, -20, 0, 20)
+    distanceLabel.Position = UDim2.new(0, 10, 0, 8)
+    distanceLabel.BackgroundTransparency = 1
+    distanceLabel.Text = "Distance Limit (studs)"
+    distanceLabel.TextColor3 = COLORS.Text
+    distanceLabel.Font = Enum.Font.GothamMedium
+    distanceLabel.TextSize = 12
+    distanceLabel.TextXAlignment = Enum.TextXAlignment.Left
+    distanceLabel.Parent = distanceSettingFrame
+    
+    local distanceDescription = Instance.new("TextLabel")
+    distanceDescription.Name = "DistanceDescription"
+    distanceDescription.Size = UDim2.new(1, -20, 0, 16)
+    distanceDescription.Position = UDim2.new(0, 10, 0, 28)
+    distanceDescription.BackgroundTransparency = 1
+    distanceDescription.Text = "0 = No limit (show all tools)"
+    distanceDescription.TextColor3 = COLORS.TextSecondary
+    distanceDescription.Font = Enum.Font.Gotham
+    distanceDescription.TextSize = 10
+    distanceDescription.TextXAlignment = Enum.TextXAlignment.Left
+    distanceDescription.Parent = distanceSettingFrame
+    
+    -- Distance Input
+    local distanceInputContainer = Instance.new("Frame")
+    distanceInputContainer.Name = "DistanceInputContainer"
+    distanceInputContainer.Size = UDim2.new(1, -20, 0, 30)
+    distanceInputContainer.Position = UDim2.new(0, 10, 1, -38)
+    distanceInputContainer.BackgroundColor3 = COLORS.Black
+    distanceInputContainer.BorderSizePixel = 0
+    distanceInputContainer.Parent = distanceSettingFrame
+    
+    createRoundedCorners(distanceInputContainer, 4)
+    createStroke(distanceInputContainer, 2, COLORS.White)
+    
+    local distanceInput = Instance.new("TextBox")
+    distanceInput.Name = "DistanceInput"
+    distanceInput.Size = UDim2.new(1, 0, 1, 0)
+    distanceInput.Position = UDim2.new(0, 0, 0, 0)
+    distanceInput.BackgroundTransparency = 1
+    distanceInput.Text = tostring(CONFIG.MaxDistance)
+    distanceInput.TextColor3 = COLORS.White
+    distanceInput.Font = Enum.Font.GothamMedium
+    distanceInput.TextSize = 14
+    distanceInput.TextXAlignment = Enum.TextXAlignment.Center
+    distanceInput.PlaceholderText = "Enter distance..."
+    distanceInput.Parent = distanceInputContainer
+    
+    -- Folder Search Toggle
+    local folderSettingFrame = Instance.new("Frame")
+    folderSettingFrame.Name = "FolderSettingFrame"
+    folderSettingFrame.Size = UDim2.new(1, 0, 0, 50)
+    folderSettingFrame.Position = UDim2.new(0, 0, 0, 130)
+    folderSettingFrame.BackgroundColor3 = COLORS.Card
+    folderSettingFrame.BorderSizePixel = 0
+    folderSettingFrame.Parent = settingsArea
+    
+    createRoundedCorners(folderSettingFrame, 6)
+    createStroke(folderSettingFrame, 1, COLORS.Border)
+    
+    local folderLabel = Instance.new("TextLabel")
+    folderLabel.Name = "FolderLabel"
+    folderLabel.Size = UDim2.new(1, -20, 0, 20)
+    folderLabel.Position = UDim2.new(0, 10, 0, 8)
+    folderLabel.BackgroundTransparency = 1
+    folderLabel.Text = "Search in Folders"
+    folderLabel.TextColor3 = COLORS.Text
+    folderLabel.Font = Enum.Font.GothamMedium
+    folderLabel.TextSize = 12
+    folderLabel.TextXAlignment = Enum.TextXAlignment.Left
+    folderLabel.Parent = folderSettingFrame
+    
+    local folderDescription = Instance.new("TextLabel")
+    folderDescription.Name = "FolderDescription"
+    folderDescription.Size = UDim2.new(1, -20, 0, 16)
+    folderDescription.Position = UDim2.new(0, 10, 0, 28)
+    folderDescription.BackgroundTransparency = 1
+    folderDescription.Text = "Search for tools inside folders"
+    folderDescription.TextColor3 = COLORS.TextSecondary
+    folderDescription.Font = Enum.Font.Gotham
+    folderDescription.TextSize = 10
+    folderDescription.TextXAlignment = Enum.TextXAlignment.Left
+    folderDescription.Parent = folderSettingFrame
+    
+    -- Folder Toggle Button
+    local folderToggleButton = Instance.new("TextButton")
+    folderToggleButton.Name = "FolderToggleButton"
+    folderToggleButton.Size = UDim2.new(0, 50, 0, 26)
+    folderToggleButton.Position = UDim2.new(1, -60, 0.5, -13)
+    folderToggleButton.BackgroundColor3 = COLORS.White
+    folderToggleButton.BorderSizePixel = 0
+    folderToggleButton.Text = "ON"
+    folderToggleButton.TextColor3 = COLORS.Black
+    folderToggleButton.Font = Enum.Font.GothamBold
+    folderToggleButton.TextSize = 11
+    folderToggleButton.AutoButtonColor = false
+    folderToggleButton.Parent = folderSettingFrame
+    
+    createRoundedCorners(folderToggleButton, 4)
+    createStroke(folderToggleButton, 2, COLORS.Black)
+    
+    -- Apply Button
+    local applyButton = Instance.new("TextButton")
+    applyButton.Name = "ApplyButton"
+    applyButton.Size = UDim2.new(0, 100, 0, 34)
+    applyButton.Position = UDim2.new(0.5, -50, 0, 190)
+    applyButton.BackgroundColor3 = COLORS.White
+    applyButton.BorderSizePixel = 0
+    applyButton.Text = "APPLY"
+    applyButton.TextColor3 = COLORS.Black
+    applyButton.Font = Enum.Font.GothamBold
+    applyButton.TextSize = 13
+    applyButton.AutoButtonColor = false
+    applyButton.Parent = settingsArea
+    
+    createRoundedCorners(applyButton, 6)
+    createStroke(applyButton, 2, COLORS.Black)
+    
+    -- Close Settings Button
+    local closeSettingsButton = Instance.new("TextButton")
+    closeSettingsButton.Name = "CloseSettingsButton"
+    closeSettingsButton.Size = UDim2.new(0, 100, 0, 34)
+    closeSettingsButton.Position = UDim2.new(0.5, -50, 0, 230)
+    closeSettingsButton.BackgroundColor3 = COLORS.Black
+    closeSettingsButton.BorderSizePixel = 0
+    closeSettingsButton.Text = "BACK"
+    closeSettingsButton.TextColor3 = COLORS.White
+    closeSettingsButton.Font = Enum.Font.GothamBold
+    closeSettingsButton.TextSize = 13
+    closeSettingsButton.AutoButtonColor = false
+    closeSettingsButton.Parent = settingsArea
+    
+    createRoundedCorners(closeSettingsButton, 6)
+    createStroke(closeSettingsButton, 2, COLORS.White)
+    
+    -- Minimized Bar
+    local minimizedBar = Instance.new("Frame")
+    minimizedBar.Name = "MinimizedBar"
+    minimizedBar.Size = UDim2.new(0, 380, 0, 32)
+    minimizedBar.Position = UDim2.new(0, 340, 0, 150)
+    minimizedBar.BackgroundColor3 = COLORS.Card
+    minimizedBar.BorderSizePixel = 0
+    minimizedBar.Active = true
+    minimizedBar.Draggable = true
+    minimizedBar.Visible = false
+    minimizedBar.Parent = gui
+    
+    createRoundedCorners(minimizedBar, 8)
+    createStroke(minimizedBar, 1, COLORS.Border)
+    
+    -- Icon in minimized bar
+    local minimizedIconContainer = Instance.new("Frame")
+    minimizedIconContainer.Name = "MinimizedIconContainer"
+    minimizedIconContainer.Size = UDim2.new(0, 24, 0, 24)
+    minimizedIconContainer.Position = UDim2.new(0, 8, 0.5, -12)
+    minimizedIconContainer.BackgroundTransparency = 1
+    minimizedIconContainer.Parent = minimizedBar
+    
+    local minimizedYinYangIcon = Instance.new("ImageLabel")
+    minimizedYinYangIcon.Name = "MinimizedYinYangIcon"
+    minimizedYinYangIcon.Size = UDim2.new(0.7, 0, 0.7, 0)
+    minimizedYinYangIcon.Position = UDim2.new(0.15, 0, 0.15, 0)
+    minimizedYinYangIcon.AnchorPoint = Vector2.new(0, 0)
+    minimizedYinYangIcon.BackgroundTransparency = 1
+    minimizedYinYangIcon.Image = "rbxassetid://7019430519"
+    minimizedYinYangIcon.ScaleType = Enum.ScaleType.Fit
+    minimizedYinYangIcon.Parent = minimizedIconContainer
+    
+    -- Start rotation animation for minimized icon
+    task.spawn(function()
+        while minimizedYinYangIcon and minimizedYinYangIcon.Parent do
+            TweenService:Create(minimizedYinYangIcon, TweenInfo.new(4, Enum.EasingStyle.Linear, Enum.EasingDirection.InOut), {
+                Rotation = 360
+            }):Play()
+            task.wait(4)
+            minimizedYinYangIcon.Rotation = 0
+        end
+    end)
+    
+    -- Full title in minimized bar
+    local minimizedTitle = Instance.new("TextLabel")
+    minimizedTitle.Name = "MinimizedTitle"
+    minimizedTitle.Size = UDim2.new(1, -70, 1, 0)
+    minimizedTitle.Position = UDim2.new(0, 38, 0, 0)
+    minimizedTitle.BackgroundTransparency = 1
+    minimizedTitle.Text = "Item Teleporter 9000"
+    minimizedTitle.TextColor3 = COLORS.Text
+    minimizedTitle.Font = Enum.Font.GothamMedium
+    minimizedTitle.TextSize = 14
+    minimizedTitle.TextXAlignment = Enum.TextXAlignment.Left
+    minimizedTitle.Parent = minimizedBar
+    
+    -- Restore Button (plus symbol for expand)
+    local restoreButton = Instance.new("TextButton")
+    restoreButton.Name = "RestoreButton"
+    restoreButton.Size = UDim2.new(0, 24, 0, 24)
+    restoreButton.Position = UDim2.new(1, -28, 0.5, -12)
+    restoreButton.BackgroundColor3 = COLORS.Card
+    restoreButton.BorderSizePixel = 0
+    restoreButton.Text = "＋"
+    restoreButton.TextColor3 = COLORS.TextSecondary
+    restoreButton.Font = Enum.Font.GothamBold
+    restoreButton.TextSize = 16
+    restoreButton.AutoButtonColor = false
+    restoreButton.Parent = minimizedBar
+    
+    local restoreCorners = Instance.new("UICorner")
+    restoreCorners.CornerRadius = UDim.new(0, 6)
+    restoreCorners.Parent = restoreButton
+    
+    createStroke(restoreButton, 1, COLORS.Border)
+    
+    -- Button hover effects
+    local function setupButtonHover(button, defaultColor, hoverColor, textDefault, textHover)
+        button.MouseEnter:Connect(function()
+            TweenService:Create(button, TweenInfo.new(0.15, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+                BackgroundColor3 = hoverColor
+            }):Play()
+            if textHover then
+                TweenService:Create(button, TweenInfo.new(0.15, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+                    TextColor3 = textHover
+                }):Play()
+            end
+        end)
+        
+        button.MouseLeave:Connect(function()
+            TweenService:Create(button, TweenInfo.new(0.15, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+                BackgroundColor3 = defaultColor
+            }):Play()
+            if textDefault then
+                TweenService:Create(button, TweenInfo.new(0.15, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+                    TextColor3 = textDefault
+                }):Play()
+            end
+        end)
+    end
+    
+    -- Apply button hover effect
+    applyButton.MouseEnter:Connect(function()
+        TweenService:Create(applyButton, TweenInfo.new(0.15, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+            BackgroundColor3 = Color3.fromRGB(230, 230, 230)
+        }):Play()
+    end)
+    
+    applyButton.MouseLeave:Connect(function()
+        TweenService:Create(applyButton, TweenInfo.new(0.15, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+            BackgroundColor3 = COLORS.White
+        }):Play()
+    end)
+    
+    -- Close settings button hover effect
+    closeSettingsButton.MouseEnter:Connect(function()
+        TweenService:Create(closeSettingsButton, TweenInfo.new(0.15, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+            BackgroundColor3 = Color3.fromRGB(50, 50, 50)
+        }):Play()
+    end)
+    
+    closeSettingsButton.MouseLeave:Connect(function()
+        TweenService:Create(closeSettingsButton, TweenInfo.new(0.15, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+            BackgroundColor3 = COLORS.Black
+        }):Play()
+    end)
+    
+    -- Folder toggle button hover effect
+    folderToggleButton.MouseEnter:Connect(function()
+        if CONFIG.SearchFolders then
+            TweenService:Create(folderToggleButton, TweenInfo.new(0.15, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+                BackgroundColor3 = Color3.fromRGB(230, 230, 230)
+            }):Play()
+        else
+            TweenService:Create(folderToggleButton, TweenInfo.new(0.15, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+                BackgroundColor3 = Color3.fromRGB(50, 50, 50)
+            }):Play()
+        end
+    end)
+    
+    folderToggleButton.MouseLeave:Connect(function()
+        if CONFIG.SearchFolders then
+            TweenService:Create(folderToggleButton, TweenInfo.new(0.15, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+                BackgroundColor3 = COLORS.White
+            }):Play()
+        else
+            TweenService:Create(folderToggleButton, TweenInfo.new(0.15, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+                BackgroundColor3 = COLORS.Black
+            }):Play()
+        end
+    end)
+    
+    -- Min/Settings/Restore buttons
+    setupButtonHover(minimizeButton, COLORS.Card, Color3.fromRGB(50, 50, 50), COLORS.TextSecondary, COLORS.White)
+    setupButtonHover(settingsButton, COLORS.Card, Color3.fromRGB(50, 50, 50), COLORS.TextSecondary, COLORS.White)
+    setupButtonHover(restoreButton, COLORS.Card, Color3.fromRGB(50, 50, 50), COLORS.TextSecondary, COLORS.White)
+    
+    -- Store tool list items
+    local toolListItems = {}
+    
+    -- Function to update search status text
+    local function updateSearchStatus()
+        if CONFIG.SearchFolders then
+            searchStatus.Text = "Searching in folders: ON"
+            searchStatus.TextColor3 = Color3.fromRGB(150, 255, 150) -- Green for ON
+        else
+            searchStatus.Text = "Searching in folders: OFF"
+            searchStatus.TextColor3 = Color3.fromRGB(255, 150, 150) -- Red for OFF
+        end
+    end
+    
+    -- Function to update distance status text
+    local function updateDistanceStatus()
+        if CONFIG.MaxDistance == 0 then
+            distanceStatus.Text = "Distance Limit: Disabled (showing all tools)"
+            distanceStatus.TextColor3 = Color3.fromRGB(150, 255, 150) -- Green for disabled/off
+        else
+            distanceStatus.Text = "Distance Limit: " .. CONFIG.MaxDistance .. " studs"
+            distanceStatus.TextColor3 = COLORS.TextSecondary
+        end
+    end
+    
+    -- Function to update folder toggle button appearance
+    local function updateFolderToggleButton()
+        if CONFIG.SearchFolders then
+            folderToggleButton.BackgroundColor3 = COLORS.White
+            folderToggleButton.TextColor3 = COLORS.Black
+            folderToggleButton.Text = "ON"
+        else
+            folderToggleButton.BackgroundColor3 = COLORS.Black
+            folderToggleButton.TextColor3 = COLORS.White
+            folderToggleButton.Text = "OFF"
+        end
+    end
+    
+    -- Function to create a tool list item
+    local function createToolListItem(toolName, count, hasHandle, hasPositionSource)
+        local listItem = Instance.new("Frame")
+        listItem.Name = toolName
+        listItem.Size = UDim2.new(1, 0, 0, 40)
+        listItem.BackgroundColor3 = COLORS.Card
+        listItem.BorderSizePixel = 0
+        
+        createRoundedCorners(listItem, 6)
+        createStroke(listItem, 1, COLORS.Border)
+        
+        -- Tool Name with handle indicator
+        local nameText = toolName
+        if not hasHandle then
+            nameText = toolName
+        end
+        
+        local nameLabel = Instance.new("TextLabel")
+        nameLabel.Name = "NameLabel"
+        nameLabel.Size = UDim2.new(0, 160, 1, 0)
+        nameLabel.Position = UDim2.new(0, 10, 0, 0)
+        nameLabel.BackgroundTransparency = 1
+        nameLabel.Text = nameText
+        nameLabel.TextColor3 = COLORS.Text
+        nameLabel.Font = Enum.Font.GothamMedium
+        nameLabel.TextSize = 12
+        nameLabel.TextXAlignment = Enum.TextXAlignment.Left
+        nameLabel.Parent = listItem
+        
+        -- Tool Count
+        local countLabel = Instance.new("TextLabel")
+        countLabel.Name = "CountLabel"
+        countLabel.Size = UDim2.new(0, 70, 1, 0)
+        countLabel.Position = UDim2.new(0, 180, 0, 0)
+        countLabel.BackgroundTransparency = 1
+        countLabel.Text = tostring(count)
+        countLabel.TextColor3 = COLORS.Text
+        countLabel.Font = Enum.Font.GothamMedium
+        countLabel.TextSize = 12
+        countLabel.TextXAlignment = Enum.TextXAlignment.Center
+        countLabel.Parent = listItem
+        
+        -- Teleport Button (enabled if tool has any position source)
+        local teleportButton = Instance.new("TextButton")
+        teleportButton.Name = "TeleportButton"
+        teleportButton.Size = UDim2.new(0, 70, 0, 26)
+        teleportButton.Position = UDim2.new(1, -80, 0.5, -13)
+        teleportButton.BackgroundColor3 = COLORS.White
+        teleportButton.BorderSizePixel = 0
+        teleportButton.Text = "TELEPORT"
+        teleportButton.TextColor3 = COLORS.Black
+        teleportButton.Font = Enum.Font.GothamBold
+        teleportButton.TextSize = 11
+        teleportButton.AutoButtonColor = false
+        
+        if not hasPositionSource then
+            teleportButton.BackgroundColor3 = Color3.fromRGB(100, 100, 100) -- Gray for disabled
+            teleportButton.TextColor3 = Color3.fromRGB(200, 200, 200)
+            teleportButton.Text = "NO POS"
+        end
+        
+        teleportButton.Parent = listItem
+        
+        createRoundedCorners(teleportButton, 4)
+        createStroke(teleportButton, 2, COLORS.Black)
+        
+        -- Button hover effects (only for enabled buttons)
+        if hasPositionSource then
+            teleportButton.MouseEnter:Connect(function()
+                TweenService:Create(teleportButton, TweenInfo.new(0.15, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+                    BackgroundColor3 = Color3.fromRGB(230, 230, 230)
+                }):Play()
+            end)
+            
+            teleportButton.MouseLeave:Connect(function()
+                TweenService:Create(teleportButton, TweenInfo.new(0.15, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+                    BackgroundColor3 = COLORS.White
+                }):Play()
+            end)
+            
+            -- Teleport function (only for tools with position sources)
+            teleportButton.MouseButton1Click:Connect(function()
+                teleportToTool(toolName)
+                
+                -- Button press animation
+                TweenService:Create(teleportButton, TweenInfo.new(0.1, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+                    Size = UDim2.new(0, 66, 0, 24)
+                }):Play()
+                task.wait(0.1)
+                TweenService:Create(teleportButton, TweenInfo.new(0.1, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+                    Size = UDim2.new(0, 70, 0, 26)
+                }):Play()
+            end)
+        end
+        
+        return listItem
+    end
+    
+    -- Function to update the tool list
+    local function updateToolList()
+        local tools = findTools()
+        
+        -- Clear current items
+        for _, item in pairs(toolListItems) do
+            item:Destroy()
+        end
+        toolListItems = {}
+        
+        -- Add new items
+        local toolNames = {}
+        for toolName, toolData in pairs(tools) do
+            table.insert(toolNames, toolName)
+        end
+        
+        table.sort(toolNames)
+        
+        for _, toolName in ipairs(toolNames) do
+            local toolData = tools[toolName]
+            if toolData.count > 0 then
+                local listItem = createToolListItem(toolName, toolData.count, toolData.hasHandle, toolData.hasPositionSource)
+                listItem.Parent = scrollingFrame
+                toolListItems[toolName] = listItem
+            end
+        end
+        
+        -- Show/hide no tools text
+        if #toolNames == 0 then
+            noToolsText.Visible = true
+        else
+            noToolsText.Visible = false
+        end
+    end
+    
+    -- Function to switch to settings view
+    local function showSettings()
+        contentArea.Visible = false
+        settingsArea.Visible = true
+        distanceInput.Text = tostring(CONFIG.MaxDistance)
+        updateFolderToggleButton()
+    end
+    
+    -- Function to switch to main view
+    local function showMain()
+        settingsArea.Visible = false
+        contentArea.Visible = true
+    end
+    
+    -- Settings button click
+    settingsButton.MouseButton1Click:Connect(function()
+        showSettings()
+    end)
+    
+    -- Close settings button click
+    closeSettingsButton.MouseButton1Click:Connect(function()
+        showMain()
+    end)
+    
+    -- Folder toggle button click
+    folderToggleButton.MouseButton1Click:Connect(function()
+        CONFIG.SearchFolders = not CONFIG.SearchFolders
+        updateFolderToggleButton()
+        updateSearchStatus()
+        
+        -- Button press animation
+        TweenService:Create(folderToggleButton, TweenInfo.new(0.1, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+            Size = UDim2.new(0, 46, 0, 24)
+        }):Play()
+        task.wait(0.1)
+        TweenService:Create(folderToggleButton, TweenInfo.new(0.1, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+            Size = UDim2.new(0, 50, 0, 26)
+        }):Play()
+    end)
+    
+    -- Apply settings button click
+    applyButton.MouseButton1Click:Connect(function()
+        local newDistance = tonumber(distanceInput.Text)
+        if newDistance then
+            -- Ensure it's a non-negative number
+            newDistance = math.max(0, math.floor(newDistance))
+            CONFIG.MaxDistance = newDistance
+            updateDistanceStatus()
+            updateToolList()
+            
+            -- Button press animation
+            TweenService:Create(applyButton, TweenInfo.new(0.1, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+                Size = UDim2.new(0, 96, 0, 32)
+            }):Play()
+            task.wait(0.1)
+            TweenService:Create(applyButton, TweenInfo.new(0.1, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+                Size = UDim2.new(0, 100, 0, 34)
+            }):Play()
+        end
+    end)
+    
+    -- Distance input validation
+    distanceInput.FocusLost:Connect(function()
+        local text = distanceInput.Text
+        local num = tonumber(text)
+        if not num or num < 0 then
+            distanceInput.Text = tostring(CONFIG.MaxDistance)
+        else
+            distanceInput.Text = tostring(math.floor(num))
+        end
+    end)
+    
+    -- Minimize/restore functionality
+    local isMinimizing = false
+    
+    minimizeButton.MouseButton1Click:Connect(function()
+        if isMinimizing then return end
+        isMinimizing = true
+        
+        local startPos = mainContainer.Position
+        
+        -- Animate collapse
+        TweenService:Create(mainContainer, TweenInfo.new(0.25, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+            Size = UDim2.new(0, 380, 0, 32)
+        }):Play()
+        
+        task.wait(0.25)
+        
+        -- Hide main container, show minimized bar at same position
+        mainContainer.Visible = false
+        minimizedBar.Position = startPos
+        minimizedBar.Visible = true
+        
+        isMinimizing = false
+    end)
+    
+    restoreButton.MouseButton1Click:Connect(function()
+        if isMinimizing then return end
+        isMinimizing = true
+        
+        local minimizedPos = minimizedBar.Position
+        
+        -- Hide minimized bar, show main container at same position with minimized size
+        minimizedBar.Visible = false
+        mainContainer.Position = minimizedPos
+        mainContainer.Size = UDim2.new(0, 380, 0, 32)
+        mainContainer.Visible = true
+        
+        -- Animate expand
+        TweenService:Create(mainContainer, TweenInfo.new(0.25, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+            Size = UDim2.new(0, 380, 0, 490)
+        }):Play()
+        
+        task.wait(0.25)
+        isMinimizing = false
+    end)
+    
+    -- Initial update
+    updateDistanceStatus()
+    updateSearchStatus()
+    updateFolderToggleButton()
+    updateToolList()
+    
+    -- Auto-update every second
+    task.spawn(function()
+        while gui and gui.Parent do
+            updateToolList()
+            task.wait(CONFIG.AutoUpdateInterval)
+        end
+    end)
+    
+    return {
+        GUI = gui,
+        UpdateList = updateToolList,
+        TeleportToTool = teleportToTool,
+        ShowSettings = showSettings,
+        ShowMain = showMain
+    }
+end
+
+-- Create the GUI
+local itemGUI = createGUI()
+
+return itemGUI
